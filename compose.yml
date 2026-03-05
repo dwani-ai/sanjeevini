@@ -1,0 +1,145 @@
+# Sanjeevini Medical AI — Docker Compose
+#
+# Prerequisites:
+#   cp .env.example .env   and set SANJEEVINI_MEDASR_URL / MEDGEMMA_URL / TTS_URL
+#
+# Quick start:
+#   docker compose up -d
+#   Open http://localhost
+#
+# For GPU model services, use compose-integrated.yml
+
+services:
+
+  # ─── Sanjeevini API Server ─────────────────────────────────────────────────
+  sanjeevini-server:
+    build:
+      context: ./sanjeevini-server
+      dockerfile: Dockerfile
+    image: sanjeevini/server:${SANJEEVINI_SERVER_TAG:-latest}
+    expose:
+      - "8000"
+    depends_on:
+      agents:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    environment:
+      SANJEEVINI_MEDASR_URL: ${SANJEEVINI_MEDASR_URL:-http://host.docker.internal:10803}
+      SANJEEVINI_MEDGEMMA_URL: ${SANJEEVINI_MEDGEMMA_URL:-http://host.docker.internal:10802}
+      SANJEEVINI_MEDGEMMA_MODEL: ${SANJEEVINI_MEDGEMMA_MODEL:-google/medgemma-4b-it}
+      SANJEEVINI_TTS_URL: ${SANJEEVINI_TTS_URL:-http://host.docker.internal:10804}
+      SANJEEVINI_REDIS_URL: ${SANJEEVINI_REDIS_URL:-redis://redis:6379/0}
+      SANJEEVINI_DATABASE_URL: ${SANJEEVINI_DATABASE_URL:-postgresql+psycopg://sanjeevini:sanjeevini@postgres:5432/sanjeevini}
+      SANJEEVINI_API_KEY: ${SANJEEVINI_API_KEY:-}
+      SANJEEVINI_FHIR_BASE_URL: ${SANJEEVINI_FHIR_BASE_URL:-}
+      SANJEEVINI_AGENT_BASE_URL: http://agents:8081
+      AGENTS_API_KEY: ${AGENTS_API_KEY:-}
+      SANJEEVINI_ENABLE_METRICS: "1"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 2G
+
+  # ─── UI (Nginx + React SPA) ────────────────────────────────────────────────
+  sanjeevini-ui:
+    build:
+      context: ./sanjeevini-ui
+      dockerfile: Dockerfile
+    image: sanjeevini/ui:${SANJEEVINI_UI_TAG:-latest}
+    ports:
+      - "80:80"
+    depends_on:
+      sanjeevini-server:
+        condition: service_healthy
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+
+  # ─── Agents (Google ADK) ───────────────────────────────────────────────────
+  agents:
+    build:
+      context: ./agents
+      dockerfile: Dockerfile
+    image: sanjeevini/agents:${SANJEEVINI_AGENTS_TAG:-latest}
+    expose:
+      - "8081"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8081/healthz')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    environment:
+      LITELLM_MODEL_NAME: ${LITELLM_MODEL_NAME:-openai/medgemma}
+      LITELLM_API_BASE: ${LITELLM_API_BASE:-http://host.docker.internal:10802/v1}
+      LITELLM_API_KEY: ${LITELLM_API_KEY:-dummy}
+      AGENTS_API_KEY: ${AGENTS_API_KEY:-}
+      AGENTS_ALLOWED_ORIGINS: ${AGENTS_ALLOWED_ORIGINS:-http://localhost}
+      AGENTS_REDIS_URL: ${AGENTS_REDIS_URL:-redis://redis:6379/1}
+      SANJEEVINI_SERVER_URL: http://sanjeevini-server:8000
+      SANJEEVINI_API_KEY: ${SANJEEVINI_API_KEY:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 2G
+
+  # ─── Redis ─────────────────────────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    expose:
+      - "6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+  # ─── PostgreSQL ─────────────────────────────────────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${SANJEEVINI_POSTGRES_USER:-sanjeevini}
+      POSTGRES_PASSWORD: ${SANJEEVINI_POSTGRES_PASSWORD:-sanjeevini}
+      POSTGRES_DB: ${SANJEEVINI_POSTGRES_DB:-sanjeevini}
+    expose:
+      - "5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${SANJEEVINI_POSTGRES_USER:-sanjeevini} -d ${SANJEEVINI_POSTGRES_DB:-sanjeevini}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    volumes:
+      - sanjeevini_postgres_data:/var/lib/postgresql/data
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+volumes:
+  sanjeevini_postgres_data:
